@@ -40,6 +40,7 @@ import {type McpOverAcpToHttp, type WithAcpMcpServers, normalizeMcpServers, prep
 import type {
     AccountUpdatedNotification,
     ConfigReadResponse,
+    CyberAccessProgram,
     GetAccountRateLimitsResponse,
     GetAccountResponse,
     ListMcpServerStatusParams,
@@ -114,6 +115,7 @@ import {findSupportedEffort} from "./ModelConfigOption";
 import {type ProviderStartupConfig, configOverride, expandConfigTables, NO_PROVIDER_STARTUP_CONFIG, sessionWorkspaceConfig} from "./CodexConfigOverride";
 import {recordOrNull} from "./permissions/json";
 import {disableUnsupportedSkills, withoutUnsupportedSkills} from "./UnsupportedSkills";
+import {threadDaybreakMetadata, type ThreadWithDaybreak} from "./Daybreak";
 export type {SessionMetadata, SessionMetadataWithThread} from "./SessionMetadata";
 /** A null turn marks unavailable outcome metadata, not a failed turn. */
 export type RecordedSubagentEntry = {item: ThreadItem; completed: boolean; turnId?: string} | {turn: Turn | null};
@@ -137,7 +139,7 @@ type SessionRestoreOptions = {
  * actually had a rollout for the thread. See {@link CodexAcpClient.resumeThread}.
  */
 type ResumedThread = {
-    thread: Thread;
+    thread: ThreadWithDaybreak;
     model: string | null;
     modelProvider: string;
     reasoningEffort: ReasoningEffort | null;
@@ -1016,7 +1018,7 @@ export class CodexAcpClient {
         } : fallback;
     }
 
-    private async readSessionThread(threadId: string): Promise<Thread> {
+    private async readSessionThread(threadId: string): Promise<ThreadWithDaybreak> {
         const {thread} = await this.codexClient.threadRead({threadId, includeTurns: false});
         if (thread.id !== threadId) throw sessionNotFoundRequestError(threadId);
         return thread;
@@ -1049,7 +1051,12 @@ export class CodexAcpClient {
             ? this.newSessionModelId(models, model, effort)
             : this.createModelId(models, model, effort)).toString();
         const {defaultPermissionProfileId, ...permissions} = permissionProfileMetadata;
-        const metadata = {models, currentModelId, ...permissions};
+        const metadata = {
+            models,
+            currentModelId,
+            ...permissions,
+            ...threadDaybreakMetadata(thread),
+        };
         const restored = running && this.liveThreadOptions(running.id, live);
         if (restored) return {...metadata, ...restored};
 
@@ -1676,6 +1683,7 @@ export class CodexAcpClient {
         shouldCancel?: () => boolean,
         clientUserMessageId?: string,
         stopSignal?: AbortSignal,
+        cyberAccessProgram?: CyberAccessProgram,
     ): Promise<TurnCompletedNotification | null> {
         const input = buildPromptItems(request.prompt);
         const effort = modelId.effort as ReasoningEffort | null; //TODO remove unsafe conversion
@@ -1696,6 +1704,7 @@ export class CodexAcpClient {
             effort: effort,
             model: modelId.model,
             serviceTier: serviceTier,
+            ...(cyberAccessProgram !== undefined ? {cyberAccessProgram} : {}),
             ...(clientUserMessageId !== undefined ? {clientUserMessageId} : {}),
         }, onTurnStarted, shouldCancel, stopSignal);
     }
@@ -1725,6 +1734,10 @@ export class CodexAcpClient {
 
     async setPermissionMode({sessionId, cwd, resolvedCwd}: SessionState, mode: AgentMode): Promise<void> {
         await this.codexClient.threadSettingsUpdate({threadId: sessionId, ...sessionPermissionSettings(mode, cwd, resolvedCwd)});
+    }
+
+    async setDaybreakEnabled(sessionId: string, enabled: boolean): Promise<void> {
+        await this.codexClient.threadSetDaybreakEnabled(sessionId, enabled);
     }
 
     async setCollaborationMode(sessionId: string, mode: ModeKind, currentModelId: string): Promise<void> {

@@ -6,6 +6,7 @@ import {throwIfRequestCancelled, withRequestCancellation} from "./RequestCancell
 import {settledWithin} from "./StdUtils";
 import {McpOauthCompletions} from "./mcp/McpOauthCompletions";
 import {McpStartupTracker} from "./mcp/McpStartupTracker";
+import type {ThreadWithDaybreak} from "./Daybreak";
 import type {
     ClientRequest,
     InitializeParams,
@@ -24,6 +25,7 @@ import type {
     ConfigRequirementsReadResponse,
     ConfigBatchWriteParams,
     ConfigWriteResponse,
+    CyberAccessProgram,
     ExperimentalFeatureListResponse,
     GetAccountParams,
     GetAccountRateLimitsResponse,
@@ -728,6 +730,10 @@ export class CodexAppServerClient {
 
     async threadSettingsUpdate(params: ExperimentalThreadSettingsUpdateParams): Promise<void> {
         await this.connection.sendRequest("thread/settings/update", params);
+    }
+
+    async threadSetDaybreakEnabled(threadId: string, daybreakEnabled: boolean): Promise<void> {
+        await this.connection.sendRequest("thread/metadata/update", {threadId, daybreakEnabled});
     }
 
     async threadList(params: ThreadListParams): Promise<ThreadListResponse> {
@@ -1487,13 +1493,14 @@ type DistributiveOmit<T, K extends keyof any> = T extends any
     : never;
 
 // These fields are generated with `generate-ts --experimental`; `npm run generate-types` uses the stable schema.
-type ExperimentalThreadPermissions = {
+type ExperimentalThreadResponseFields = {
     activePermissionProfile?: ActivePermissionProfile | null;
+    thread: ThreadWithDaybreak;
 };
 
-export type ExperimentalThreadStartResponse = ThreadStartResponse & ExperimentalThreadPermissions;
-export type ExperimentalThreadResumeResponse = ThreadResumeResponse & ExperimentalThreadPermissions;
-export type ExperimentalThreadForkResponse = ThreadForkResponse & ExperimentalThreadPermissions;
+export type ExperimentalThreadStartResponse = ThreadStartResponse & ExperimentalThreadResponseFields;
+export type ExperimentalThreadResumeResponse = ThreadResumeResponse & ExperimentalThreadResponseFields;
+export type ExperimentalThreadForkResponse = ThreadForkResponse & ExperimentalThreadResponseFields;
 
 export type ExperimentalConfigRequirements = ConfigRequirements & {
     allowedApprovalsReviewers?: ApprovalsReviewer[] | null;
@@ -1514,6 +1521,7 @@ export type ExperimentalThreadStartParams = ThreadStartParams & ExperimentalPerm
 export type ExperimentalThreadResumeParams = ThreadResumeParams & ExperimentalPermissionParams;
 export type ExperimentalTurnStartParams = TurnStartParams & ExperimentalPermissionParams & {
     environments?: TurnEnvironmentParams[];
+    cyberAccessProgram?: CyberAccessProgram;
 };
 export type ExperimentalThreadSettingsUpdateParams = Pick<ExperimentalTurnStartParams,
     "threadId" | "cwd" | "approvalPolicy" | "approvalsReviewer" | "sandboxPolicy" | "permissions"

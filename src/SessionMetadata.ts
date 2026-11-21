@@ -7,13 +7,15 @@ import type {
     ThreadStatus,
 } from "./app-server/v2";
 import type {SessionInstructions} from "./ClientSystemPrompt";
+import {threadDaybreakMetadata, type ThreadWithDaybreak} from "./Daybreak";
 import type {McpStartupFailure} from "./mcp/McpStartupTracker";
 
-export function sessionHistoryMetadata(thread: Thread) {
+export function sessionHistoryMetadata(thread: ThreadWithDaybreak) {
     return {
         ephemeral: thread.ephemeral,
         rewindable: !thread.ephemeral && thread.historyMode === "paginated",
         rolloutPath: thread.path,
+        ...threadDaybreakMetadata(thread),
     };
 }
 
@@ -22,6 +24,7 @@ export type SessionOptionMetadata = ModeConfig & {
     models: Model[],
     collaborationMode: ModeKind,
     currentServiceTier?: string | null,
+    daybreakEnabled?: boolean,
     activePermissionProfileId?: string | null,
     restoredPermissions?: RestoredPermissions,
 };
