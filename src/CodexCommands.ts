@@ -16,6 +16,12 @@ import {
     DEFAULT_COLLABORATION_MODE,
     PLAN_COLLABORATION_MODE,
 } from "./CollaborationModeConfig";
+import {
+    DAYBREAK_CONFIG_ID,
+    DAYBREAK_OFF,
+    DAYBREAK_ON,
+    daybreakAvailable,
+} from "./Daybreak";
 
 type ParsedSlashCommand = {
     name: string;
@@ -145,6 +151,7 @@ export class CodexCommands {
         const commands = this.buildAvailableCommands(
             skillsResponse?.data ?? [],
             sessionState.clientCapabilities.airClient,
+            sessionState.daybreakEnabled === true || daybreakAvailable(sessionState.availableModels),
         );
         // A slower initial read must not replace a newer list published during setup or replay.
         if ((this.snapshots.get(sessionState)?.revision ?? 0) < revision) {
@@ -189,10 +196,14 @@ export class CodexCommands {
         }
     }
 
-    private buildAvailableCommands(skillsEntries: SkillsListEntry[], airClient: boolean): AvailableCommand[] {
+    private buildAvailableCommands(
+        skillsEntries: SkillsListEntry[],
+        airClient: boolean,
+        daybreakIsAvailable: boolean,
+    ): AvailableCommand[] {
         const commands = new Map<string, AvailableCommand>();
 
-        for (const builtin of this.getBuiltinCommands(airClient)) {
+        for (const builtin of this.getBuiltinCommands(airClient, daybreakIsAvailable)) {
             commands.set(builtin.name, builtin);
         }
 
@@ -218,7 +229,7 @@ export class CodexCommands {
      * See the original cli commands documentation here: https://developers.openai.com/codex/cli/slash-commands/
      * Only AIR gets a command action, in `_meta.jetbrains.air.commandAction`.
      */
-    getBuiltinCommands(airClient: boolean): AvailableCommand[] {
+    getBuiltinCommands(airClient: boolean, daybreakIsAvailable = false): AvailableCommand[] {
         const commandAction = (action: Record<string, unknown>) => {
             const meta = airOnlyMeta(airClient, AIR_COMMAND_ACTION_KEY, action);
             return meta ? {_meta: meta} : {};
@@ -236,6 +247,18 @@ export class CodexCommands {
                     presentation: "state",
                 }),
             },
+            ...(daybreakIsAvailable ? [{
+                name: "daybreak",
+                description: "Toggle Daybreak for this session.",
+                input: null,
+                ...commandAction({
+                    kind: "setConfigOption",
+                    configId: DAYBREAK_CONFIG_ID,
+                    value: DAYBREAK_ON,
+                    resetValue: DAYBREAK_OFF,
+                    presentation: "state",
+                }),
+            }] : []),
             {
                 name: "mcp",
                 description: "Show the status of the MCP servers, or reconnect them.",
@@ -322,6 +345,7 @@ export class CodexCommands {
         if (command === null || command.name.startsWith("$")) return {kind: "prompt"};
         switch (command.name) {
             case "plan":
+            case "daybreak":
             case "status":
             case "rename":
             case "logout":
@@ -375,6 +399,20 @@ export class CodexCommands {
                     : PLAN_COLLABORATION_MODE;
                 await options.setConfigOption?.(COLLABORATION_MODE_CONFIG_ID, mode);
                 return { handled: options.setConfigOption !== undefined };
+            }
+            case "daybreak": {
+                if (command.rest.length > 0) {
+                    await this.sendCommandUsageMessage(commandName, "no arguments", sessionId);
+                    return {handled: true};
+                }
+                if (options.setConfigOption === undefined) return {handled: false};
+                const enabled = sessionState.daybreakEnabled !== true;
+                await options.setConfigOption(DAYBREAK_CONFIG_ID, enabled ? DAYBREAK_ON : DAYBREAK_OFF);
+                const session = new ACPSessionConnection(this.connection, sessionId);
+                await session.update(createAgentTextMessageChunk(
+                    `Daybreak ${enabled ? "enabled" : "disabled"} for this session.`,
+                ));
+                return {handled: true};
             }
             case "compact": {
                 options.onTurnStartPending?.();
@@ -581,6 +619,7 @@ export class CodexCommands {
 
         const lines = [
             `**Model:** ${sessionState.currentModelId}`,
+            `**Daybreak:** ${sessionState.daybreakEnabled === true ? "enabled" : "disabled"}`,
             `**Directory:** ${sessionState.cwd}`,
             `**Approval:** ${sessionState.restoredPermissions?.approvalPolicy ?? agentMode.approvalPolicy}`,
             permissionLine,

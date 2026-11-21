@@ -39,6 +39,7 @@ import {type AcpMcpServer, type McpOverAcpToHttp, type WithAcpMcpServers, normal
 import type {
     AccountUpdatedNotification,
     ConfigReadResponse,
+    CyberAccessProgram,
     GetAccountRateLimitsResponse,
     GetAccountResponse,
     ListMcpServerStatusParams,
@@ -115,6 +116,7 @@ export type RecordedSubagentEntry = {item: ThreadItem; completed: boolean; turnI
 
 type LiveSessionOptions = Required<Pick<SessionOptionMetadata, "collaborationMode" | "currentServiceTier" | "activePermissionProfileId">>
     & Pick<SessionOptionMetadata, "restoredPermissions">;
+type ThreadWithDaybreak = Thread & {daybreakEnabled?: boolean | null};
 
 export type SessionReloadReason = "mcpServers" | "systemPrompt";
 
@@ -129,7 +131,7 @@ type SessionRestoreOptions = {
  * actually had a rollout for the thread. See {@link CodexAcpClient.resumeThread}.
  */
 type ResumedThread = {
-    thread: Thread;
+    thread: ThreadWithDaybreak;
     model: string | null;
     modelProvider: string;
     reasoningEffort: ReasoningEffort | null;
@@ -828,6 +830,7 @@ export class CodexAcpClient {
             rewindable: isRewindableThread(response.thread),
             rolloutPath: response.thread.path,
             modelProvider: response.modelProvider,
+            ...(response.thread.daybreakEnabled != null ? {daybreakEnabled: response.thread.daybreakEnabled} : {}),
             additionalDirectories,
             skippedMcpServers,
             ...(instructions ? {instructions} : {}),
@@ -1021,7 +1024,7 @@ export class CodexAcpClient {
         } : fallback;
     }
 
-    private async readSessionThread(threadId: string): Promise<Thread> {
+    private async readSessionThread(threadId: string): Promise<ThreadWithDaybreak> {
         const {thread} = await this.codexClient.threadRead({threadId, includeTurns: false});
         if (thread.id !== threadId) throw sessionNotFoundRequestError(threadId);
         return thread;
@@ -1054,7 +1057,12 @@ export class CodexAcpClient {
             ? this.newSessionModelId(models, model, effort)
             : this.createModelId(models, model, effort)).toString();
         const {defaultPermissionProfileId, ...permissions} = permissionProfileMetadata;
-        const metadata = {models, currentModelId, ...permissions};
+        const metadata = {
+            models,
+            currentModelId,
+            ...permissions,
+            ...(thread?.daybreakEnabled != null ? {daybreakEnabled: thread.daybreakEnabled} : {}),
+        };
         const restored = running && this.liveThreadOptions(running.id, live);
         if (restored) return {...metadata, ...restored};
 
@@ -1120,6 +1128,7 @@ export class CodexAcpClient {
             rolloutPath: response.thread.path,
             modelProvider: response.modelProvider,
             currentServiceTier: response.serviceTier ?? null,
+            ...(response.thread.daybreakEnabled != null ? {daybreakEnabled: response.thread.daybreakEnabled} : {}),
             additionalDirectories,
             skippedMcpServers,
             ...(instructions ? {instructions} : {}),
@@ -1678,6 +1687,7 @@ export class CodexAcpClient {
         shouldCancel?: () => boolean,
         clientUserMessageId?: string,
         stopSignal?: AbortSignal,
+        cyberAccessProgram?: CyberAccessProgram,
     ): Promise<TurnCompletedNotification | null> {
         const input = buildPromptItems(request.prompt);
         const effort = modelId.effort as ReasoningEffort | null; //TODO remove unsafe conversion
@@ -1693,6 +1703,7 @@ export class CodexAcpClient {
             effort: effort,
             model: modelId.model,
             serviceTier: serviceTier,
+            ...(cyberAccessProgram !== undefined ? {cyberAccessProgram} : {}),
             ...(clientUserMessageId !== undefined ? {clientUserMessageId} : {}),
         }, onTurnStarted, shouldCancel, stopSignal);
     }
@@ -1718,6 +1729,10 @@ export class CodexAcpClient {
             }
         }
         return null;
+    }
+
+    async setDaybreakEnabled(sessionId: string, enabled: boolean): Promise<void> {
+        await this.codexClient.threadSetDaybreakEnabled(sessionId, enabled);
     }
 
     async setCollaborationMode(sessionId: string, mode: ModeKind, currentModelId: string): Promise<void> {

@@ -14,6 +14,7 @@ export type SessionOptionMetadata = ModeConfig & {
     models: Model[],
     collaborationMode: ModeKind,
     currentServiceTier?: string | null,
+    daybreakEnabled?: boolean,
     activePermissionProfileId?: string | null,
     restoredPermissions?: RestoredPermissions,
 };

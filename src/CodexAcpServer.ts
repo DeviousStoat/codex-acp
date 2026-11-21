@@ -177,6 +177,14 @@ import {
     SPEED_OFF,
     speedTierFromServiceTier,
 } from "./FastModeConfig";
+import {
+    createDaybreakConfigOption,
+    DAYBREAK_CONFIG_ID,
+    DAYBREAK_OFF,
+    DAYBREAK_ON,
+    daybreakAccessProgram,
+    daybreakAvailable,
+} from "./Daybreak";
 import packageJson from "../package.json";
 import {SteerLanding} from "./SteerLanding";
 import {isJetBrains2026_1Client} from "./JBUtils";
@@ -319,6 +327,7 @@ interface SessionOptionState {
     collaborationMode: ModeKind,
     speedTier: SpeedTier | null;
     currentModelSpeedTiers: ModelSpeedTiers;
+    daybreakEnabled?: boolean;
     clientCapabilities: ClientCapabilities;
 }
 
@@ -2911,9 +2920,12 @@ export class CodexAcpServer {
 
     async sessionOptionsV2(params: acpV2.SessionOptionsRequest): Promise<acpV2.SessionOptionsResponse> {
         const {configOptions} = await this.sessionOptions(params);
+        const daybreakIsAvailable = configOptions?.some(option => option.id === DAYBREAK_CONFIG_ID) ?? false;
         return {
             ...(configOptions && {configOptions: toV2ConfigOptions(configOptions)}),
-            availableCommands: toV2AvailableCommands(this.availableCommands.getBuiltinCommands(this.capabilities.airClient)),
+            availableCommands: toV2AvailableCommands(
+                this.availableCommands.getBuiltinCommands(this.capabilities.airClient, daybreakIsAvailable),
+            ),
         };
     }
 
@@ -3245,7 +3257,10 @@ export class CodexAcpServer {
                     session.asyncTasks.refresh();
                     settleTrackerReady(session);
                     logger.log("Resumed session after provider restart", {sessionId: session.sessionId});
-                    if (resumed) await this.applySessionModels(session, replacement, (resumed as SessionMetadata).models);
+                    if (resumed) {
+                        const metadata = resumed as SessionMetadata;
+                        await this.applySessionModels(session, replacement, metadata.models, metadata.daybreakEnabled);
+                    }
                 } catch (error) {
                     settleTrackerReady(null);
                     if (error instanceof ThreadRefusedError || error instanceof SessionReplacedError
@@ -3411,7 +3426,7 @@ export class CodexAcpServer {
                     mcpServers: session.mcpServers,
                 }, onSubscribed, {instructions: session.instructions});
                 // A session the provider restart failed to resume gets the models of the routing here.
-                await this.applySessionModels(session, client, metadata.models);
+                await this.applySessionModels(session, client, metadata.models, metadata.daybreakEnabled);
                 return {collaborationMode: metadata.collaborationMode};
             },
             applyCollaborationMode: (session, client) =>
@@ -3715,6 +3730,9 @@ export class CodexAcpServer {
     }
 
     private changeConfigOption(sessionState: SessionState, params: acp.InitialSessionConfigOption): void | Promise<void> {
+        if (params.configId === DAYBREAK_CONFIG_ID) {
+            return this.applyDaybreakChange(sessionState, this.stringConfigValue(params));
+        }
         if (params.configId === COLLABORATION_MODE_CONFIG_ID) {
             return this.applyCollaborationModeChange(sessionState, this.stringConfigValue(params));
         }
@@ -3760,6 +3778,25 @@ export class CodexAcpServer {
             throw RequestError.invalidParams();
         }
         sessionState.speedTier = speedTier;
+    }
+
+    private async applyDaybreakChange(sessionState: SessionState, value: string): Promise<void> {
+        if (value !== DAYBREAK_ON && value !== DAYBREAK_OFF) {
+            throw RequestError.invalidParams();
+        }
+        const enabled = value === DAYBREAK_ON;
+        if (enabled) {
+            const provider = await this.runWithProcessCheck(() => this.codexAcpClient.getCurrentModelProvider());
+            if (provider !== null && provider !== OPENAI_PROVIDER_ID) {
+                throw RequestError.invalidRequest(undefined, "Daybreak requires the OpenAI provider.");
+            }
+            daybreakAccessProgram(
+                true,
+                this.findCurrentModel(sessionState.availableModels, sessionState.currentModelId),
+            );
+        }
+        await this.runWithProcessCheck(() => this.codexAcpClient.setDaybreakEnabled(sessionState.sessionId, enabled));
+        sessionState.daybreakEnabled = enabled;
     }
 
     private stringConfigValue(params: acp.InitialSessionConfigOption): string {
@@ -3837,8 +3874,18 @@ export class CodexAcpServer {
      * open session for a new model list with the same catalog. The provider decides which models there are. The
      * session keeps its model when it can, the way a resumed thread keeps its own; see `createModelId`.
      */
-    private async applySessionModels(sessionState: SessionState, client: CodexAcpClient, models: Model[]): Promise<void> {
-        await this.updateSessionConfig(sessionState, () => this.setSessionModels(sessionState, client, models));
+    private async applySessionModels(
+        sessionState: SessionState,
+        client: CodexAcpClient,
+        models: Model[],
+        daybreakEnabled?: boolean,
+    ): Promise<void> {
+        await this.updateSessionConfig(sessionState, () => {
+            this.setSessionModels(sessionState, client, models);
+            if (daybreakEnabled !== undefined) {
+                sessionState.daybreakEnabled = daybreakEnabled;
+            }
+        });
     }
 
     private setSessionModels(sessionState: SessionState, client: CodexAcpClient, models: Model[]): void {
@@ -4272,6 +4319,11 @@ export class CodexAcpServer {
             collaborationMode: metadata.collaborationMode,
             speedTier: speedTierFromServiceTier(metadata.currentServiceTier),
             currentModelSpeedTiers: modelSpeedTiers(model),
+            ...(metadata.daybreakEnabled !== undefined
+                ? {daybreakEnabled: metadata.daybreakEnabled}
+                : previous?.daybreakEnabled !== undefined
+                    ? {daybreakEnabled: previous.daybreakEnabled}
+                    : {}),
             clientCapabilities: this.capabilities,
         };
         if (previous?.localConfigOverrides) {
@@ -4328,6 +4380,9 @@ export class CodexAcpServer {
         const speedOption = createSpeedConfigOption(sessionState.speedTier, sessionState.currentModelSpeedTiers);
         if (speedOption !== null) {
             configOptions.push(speedOption);
+        }
+        if (sessionState.daybreakEnabled === true || daybreakAvailable(sessionState.availableModels)) {
+            configOptions.push(createDaybreakConfigOption(sessionState.daybreakEnabled));
         }
         configOptions.push(
             sessionState.agentMode.toConfigOption(
@@ -6316,6 +6371,10 @@ export class CodexAcpServer {
             }
             const agentMode = sessionState.restoredPermissions ? null : sessionState.agentMode;
             const serviceTier = resolveServiceTier(sessionState.speedTier, sessionState.currentModelSpeedTiers);
+            const cyberAccessProgram = daybreakAccessProgram(
+                sessionState.daybreakEnabled,
+                this.findCurrentModel(sessionState.availableModels, sessionState.currentModelId),
+            );
             this.beginPromptTokenUsage(sessionState);
             ensurePendingTurnStart();
             // Snapshot right before dispatch (no await in between): if a turn is already
@@ -6359,6 +6418,7 @@ export class CodexAcpServer {
                     () => this.promptShouldStop(params.sessionId, activePrompt),
                     insertion?.clientUserMessageId,
                     activePrompt.interactionSignal,
+                    cyberAccessProgram,
                 ));
             void sendPromptPromise.catch((err) => {
                 if (this.activePrompts.get(params.sessionId) !== activePrompt) {
@@ -6452,6 +6512,7 @@ export class CodexAcpServer {
                             () => this.promptShouldStop(params.sessionId, activePrompt),
                             implementationClientUserMessageId,
                             activePrompt.interactionSignal,
+                            cyberAccessProgram,
                         ),
                     );
                     void implementationPromise.catch((err) => {
